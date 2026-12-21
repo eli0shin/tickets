@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -278,7 +279,12 @@ async function sourceFilesMatching(pattern: RegExp): Promise<string[]> {
 }
 
 beforeAll(async () => {
-  temporaryDirectory = await mkdtemp(join(tmpdir(), 'tickets-packaging-'));
+  // The CLI reports paths derived from its physical working directory and
+  // executable path, so expected paths must not go through a symlinked tmpdir
+  // such as macOS's /var -> /private/var.
+  temporaryDirectory = await realpath(
+    await mkdtemp(join(tmpdir(), 'tickets-packaging-'))
+  );
   executablePath = join(temporaryDirectory, 'tickets');
   interactiveExecutablePath = join(temporaryDirectory, 'tickets-interactive');
   updateExecutableProbePath = join(temporaryDirectory, 'update-executable');
