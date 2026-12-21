@@ -1,6 +1,7 @@
-import { readFile, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { runGit, type GitResult } from './git.ts';
+import { createTracker } from './tracker/index.ts';
 
 /** A sync step that failed; the command still runs and the next invocation retries. */
 export type WorkspaceSyncWarning = {
@@ -30,6 +31,8 @@ type Session = {
 };
 
 const networkTimeoutMs = 30_000;
+/** Git tracks no directories, so an empty status gets this hidden file, which the tracker ignores. */
+const statusKeeper = '.gitkeep';
 const beginCommitMessage = 'tickets: commit Workspace edits';
 const inProgressOperations = [
   ['rebase-merge', 'rebase'],
@@ -164,6 +167,12 @@ async function commitWorkspace(
 ): Promise<WorkspaceSyncWarning | undefined> {
   if (!session.canCommit) return undefined;
   const { workspaceRoot } = session;
+  const kept = await keepEmptyStatuses(workspaceRoot);
+  if (kept !== undefined) {
+    session.canCommit = false;
+    session.canPush = false;
+    return { workspaceRoot, step: 'commit', detail: kept };
+  }
   const status = await runGit(workspaceRoot, [
     'status',
     '--porcelain',
@@ -181,6 +190,26 @@ async function commitWorkspace(
   session.canCommit = false;
   session.canPush = false;
   return { workspaceRoot, step: 'commit', detail: result };
+}
+
+/** Give every empty status directory a placeholder so Git carries it to other clones. */
+async function keepEmptyStatuses(
+  workspaceRoot: string
+): Promise<string | undefined> {
+  const tracker = createTracker(workspaceRoot);
+  try {
+    for (const project of (await tracker.discoverProjects()).entries) {
+      const statuses = await tracker.discoverStatuses(project.name);
+      for (const status of statuses.entries) {
+        if ((await readdir(status.path)).length === 0) {
+          await writeFile(join(status.path, statusKeeper), '');
+        }
+      }
+    }
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 async function pullWorkspace(

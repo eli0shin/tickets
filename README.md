@@ -101,7 +101,7 @@ repository and its remote; Tickets never creates or configures them.
 
 ```bash
 cd ~/.local/state/tickets
-git init
+git init -b main
 git add --all
 git commit -m "Start the Tickets Workspace"
 git remote add origin git@example.com:you/tickets-workspace.git
@@ -114,7 +114,9 @@ Once the Workspace's current branch has an upstream, every command that reads or
 writes the Workspace begins by committing uncommitted changes under the Workspace
 directory (hand edits included) and pulling with rebase. It finishes by committing
 the command's changes and pushing whenever the branch is ahead of its upstream.
-Only files inside the Workspace directory are committed. Commands that touch only
+Only files inside the Workspace directory are committed. Git doesn't track empty
+directories, so before committing Tickets adds a hidden `.gitkeep` to each empty status
+directory. Tickets ignores these files. Commands that touch only
 an Embedded Project don't sync, and neither do `init`, `update` and `skill install`.
 
 A sync failure never fails the command. When the remote is unreachable, a push is

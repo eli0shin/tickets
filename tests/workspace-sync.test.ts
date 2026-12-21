@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rm,
   stat,
@@ -173,6 +174,26 @@ async function subjects(repository: string, count: number): Promise<string[]> {
   return log.split('\n');
 }
 
+/** Creating a status leaves it an empty directory when the Workspace doesn't sync. */
+async function expectEmptyStatusLeftAlone(workspace: string): Promise<void> {
+  expect(
+    await tickets([
+      '--workspace',
+      workspace,
+      '--project',
+      'alpha',
+      'status',
+      'create',
+      'review',
+    ])
+  ).toEqual({
+    stdout: `${join(workspace, 'alpha', 'review')}\n`,
+    stderr: '',
+    exitCode: 0,
+  });
+  expect(await readdir(join(workspace, 'alpha', 'review'))).toEqual([]);
+}
+
 describe('Workspace without Git sync', () => {
   test('a Workspace outside any Git repository behaves as before', async () => {
     const workspace = join(root, 'plain-workspace');
@@ -201,6 +222,7 @@ describe('Workspace without Git sync', () => {
         'fatal: not a git repository (or any of the parent directories): .git\n',
       exitCode: 128,
     });
+    await expectEmptyStatusLeftAlone(workspace);
   });
 
   test('a Workspace on a branch without an upstream is neither committed nor pushed', async () => {
@@ -229,6 +251,7 @@ describe('Workspace without Git sync', () => {
     expect(
       await git(workspace, ['status', '--porcelain', '--untracked-files=all'])
     ).toBe('?? alpha/todo/001-local-work.md');
+    await expectEmptyStatusLeftAlone(workspace);
   });
 });
 
@@ -278,6 +301,111 @@ describe('Git-backed Workspace sync', () => {
     ]);
     expect(await head(synced.clone)).toBe(await head(synced.remote));
     expect(await git(synced.clone, ['status', '--porcelain'])).toBe('');
+  });
+
+  test('a peer creates a ticket in a project another clone created', async () => {
+    const synced = await createSyncedWorkspace();
+    expect(
+      await tickets([
+        '--workspace',
+        synced.workspace,
+        'project',
+        'create',
+        'beta',
+      ])
+    ).toEqual({
+      stdout: `${join(synced.workspace, 'beta')}\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+
+    expect(
+      await tickets([
+        '--workspace',
+        synced.peerWorkspace,
+        '--project',
+        'beta',
+        'create',
+        'Peer work',
+      ])
+    ).toEqual({
+      stdout: `${join(synced.peerWorkspace, 'beta', 'todo', '001-peer-work.md')}\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(await head(synced.peer)).toBe(await head(synced.remote));
+  });
+
+  test('a peer creates a ticket after another clone emptied its status', async () => {
+    const synced = await createSyncedWorkspace();
+    const base = ['--workspace', synced.workspace, '--project', 'alpha'];
+    expect((await tickets([...base, 'move', '001-first', 'done'])).stderr).toBe(
+      ''
+    );
+
+    expect(
+      await tickets([
+        '--workspace',
+        synced.peerWorkspace,
+        '--project',
+        'alpha',
+        'create',
+        'Peer work',
+      ])
+    ).toEqual({
+      stdout: `${join(synced.peerWorkspace, 'alpha', 'todo', '002-peer-work.md')}\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(await tickets([...base, 'list'])).toEqual({
+      stdout: `todo\t002-peer-work\t${join(synced.workspace, 'alpha', 'todo', '002-peer-work.md')}\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+  });
+
+  test('a created status reaches a peer', async () => {
+    const synced = await createSyncedWorkspace();
+    expect(
+      await tickets([
+        '--workspace',
+        synced.workspace,
+        '--project',
+        'alpha',
+        'status',
+        'create',
+        'review',
+      ])
+    ).toEqual({
+      stdout: `${join(synced.workspace, 'alpha', 'review')}\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+
+    const peerAlpha = join(synced.peerWorkspace, 'alpha');
+    expect(
+      await tickets([
+        '--workspace',
+        synced.peerWorkspace,
+        '--project',
+        'alpha',
+        'status',
+        'list',
+      ])
+    ).toEqual({
+      stdout: `review\t${join(peerAlpha, 'review')}\ntodo\t${join(peerAlpha, 'todo')}\n`,
+      stderr: '',
+      exitCode: 0,
+    });
+    expect(
+      await tickets([
+        '--workspace',
+        synced.peerWorkspace,
+        '--project',
+        'alpha',
+        'lint',
+      ])
+    ).toEqual({ stdout: '', stderr: '', exitCode: 0 });
   });
 
   test('commits hand edits on the next invocation, staging only the Workspace', async () => {
