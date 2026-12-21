@@ -1,5 +1,11 @@
 # tickets
 
+## 0.8.0
+
+### Minor Changes
+
+- [#42](https://github.com/eli0shin/tickets/pull/42) [`89c7126`](https://github.com/eli0shin/tickets/commit/89c712696324f9b718bfab26db7c72d4ee329db5) Thanks [@eli0shin](https://github.com/eli0shin)! - Sync a Git-backed Workspace on every invocation. When the Workspace directory is in a Git repository whose branch has an upstream, each command that reads or writes it begins by committing uncommitted Workspace changes and pulling with rebase. Each such command finishes by committing its changes and pushing anything unpushed. A sync failure prints one warning and never fails the command. A Workspace outside Git behaves as before.
+
 ## 0.7.0
 
 ### Minor Changes
