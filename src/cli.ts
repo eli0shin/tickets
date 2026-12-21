@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { Command } from '@commander-js/extra-typings';
+import { Command, type CommandUnknownOpts } from '@commander-js/extra-typings';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import {
@@ -59,6 +59,7 @@ import {
   writeUnexpectedFailure,
   writeUpdateMessage,
   writeUpdateOutcome,
+  writeWorkspaceSyncWarning,
 } from './output.ts';
 import {
   createEmbeddedProject,
@@ -77,6 +78,7 @@ import { getTicketsExecutablePath } from './update.ts';
 import { runUpdaterWorker } from './updater-worker.ts';
 import { startUiServer } from './ui/index.ts';
 import { openBrowser } from './ui/browser.ts';
+import { createWorkspaceSync } from './workspace-sync.ts';
 
 type GlobalOptions = {
   readonly workspace?: string;
@@ -114,6 +116,14 @@ type CliDependencies = {
   updateMessage?: string;
 };
 
+type SelectionContext = {
+  readonly program: RootCommand;
+  readonly cwd: string;
+  readonly select: SelectProjectForCli;
+  /** Resolve the Workspace root, syncing it first when it is Git-backed. */
+  readonly openWorkspace: (workspace: string | undefined) => Promise<string>;
+};
+
 type SearchOptions = SearchInput & { readonly json?: boolean };
 type EmbeddedMetadataValidation = 'all' | 'non-default' | 'none';
 
@@ -141,6 +151,18 @@ export function createProgram({
       'override the default ~/.local/state/tickets workspace'
     )
     .option('--project <name>', 'select a project by name');
+  const workspaceSync = createWorkspaceSync();
+  const openWorkspace = async (workspace: string | undefined) => {
+    const root = workspaceRootFor(workspace);
+    writeWorkspaceSyncWarning(await workspaceSync.begin(root));
+    return root;
+  };
+  const context = {
+    program,
+    cwd,
+    select,
+    openWorkspace,
+  } satisfies SelectionContext;
 
   program
     .command('init')
@@ -190,7 +212,7 @@ export function createProgram({
         }
       }
 
-      const workspaceRoot = workspaceRootFor(globals.workspace);
+      const workspaceRoot = await openWorkspace(globals.workspace);
       if (
         embeddedProject !== undefined &&
         (await pathIsMissing(workspaceRoot))
@@ -222,7 +244,7 @@ export function createProgram({
       }
       writeMutation(
         await createProject(
-          trackerFor(program.opts().workspace),
+          createTracker(await openWorkspace(program.opts().workspace)),
           name,
           defaultStatus,
           inspection.ok ? inspection.origin : undefined
@@ -236,7 +258,7 @@ export function createProgram({
     .description('list statuses')
     .option('--json', 'emit JSON output')
     .action(async ({ json }) => {
-      const selected = await selectedTracker(program, cwd, select, true);
+      const selected = await selectedTracker(context, true);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeCommandOutcome(
         await listStatuses(selected.value.tracker, selected.value.project),
@@ -250,7 +272,7 @@ export function createProgram({
     .description('create a status in the selected project')
     .argument('<name>', 'normalized status name')
     .action(async (name) => {
-      const selected = await selectedTracker(program, cwd, select);
+      const selected = await selectedTracker(context);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeMutation(
         await createStatus(selected.value.tracker, selected.value.project, name)
@@ -267,9 +289,9 @@ export function createProgram({
       const separator = reference.indexOf('/');
       const selected =
         separator === -1
-          ? await selectedTracker(program, cwd, select, true)
+          ? await selectedTracker(context, true)
           : successfulSelection(
-              trackerFor(program.opts().workspace),
+              createTracker(await openWorkspace(program.opts().workspace)),
               reference.slice(0, separator)
             );
       if (!selected.ok) return writeCommandFailure(selected.failure);
@@ -293,13 +315,7 @@ export function createProgram({
         const validation = validateStatus(statusName);
         if (!validation.ok) return writeCommandFailure(validation.failure);
       }
-      const selected = await selectedTracker(
-        program,
-        cwd,
-        select,
-        true,
-        'non-default'
-      );
+      const selected = await selectedTracker(context, true, 'non-default');
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeCommandOutcome(
         await listTickets(
@@ -342,7 +358,7 @@ export function createProgram({
     .action(async (options: SearchOptions) => {
       const validation = validateSearchInput(options);
       if (!validation.ok) return writeCommandFailure(validation.failure);
-      const selected = await selectedTracker(program, cwd, select, true);
+      const selected = await selectedTracker(context, true);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeCommandOutcome(
         await searchTickets(
@@ -369,7 +385,7 @@ export function createProgram({
     .option('--parent <selector>', 'parent ticket reference or ID')
     .option('--blocked-by <selector...>', 'blocking ticket references or IDs')
     .action(async (description, options) => {
-      const selected = await selectedTracker(program, cwd, select);
+      const selected = await selectedTracker(context);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeMutation(
         await createTicket(selected.value.tracker, selected.value.project, {
@@ -393,7 +409,7 @@ export function createProgram({
     )
     .action(async (reference, description) => {
       if (!validMutationReference(reference)) return;
-      const selected = await mutationTracker(program, cwd, select, reference);
+      const selected = await mutationTracker(context, reference);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeTicketMutation(
         await renameTicket(
@@ -418,7 +434,7 @@ export function createProgram({
           message: `Invalid status name: ${statusName}`,
         });
       }
-      const selected = await mutationTracker(program, cwd, select, reference);
+      const selected = await mutationTracker(context, reference);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeTicketMutation(
         await moveTicket(
@@ -436,7 +452,7 @@ export function createProgram({
     .argument('<selector>', 'ticket reference or literal ticket ID')
     .action(async (reference) => {
       if (!validMutationReference(reference)) return;
-      const selected = await mutationTracker(program, cwd, select, reference);
+      const selected = await mutationTracker(context, reference);
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeTicketMutation(
         await completeTicket(
@@ -465,7 +481,7 @@ export function createProgram({
       }
       const globals = program.opts();
       const result = await startUiServer({
-        workspaceRoot: workspaceRootFor(globals.workspace),
+        workspaceRoot: await openWorkspace(globals.workspace),
         cwd,
         includeEmbedded:
           globals.workspace === undefined && globals.project === undefined,
@@ -526,13 +542,7 @@ export function createProgram({
     .description('validate the selected project')
     .option('--json', 'emit JSON output')
     .action(async ({ json }) => {
-      const selected = await selectedTracker(
-        program,
-        cwd,
-        select,
-        false,
-        'none'
-      );
+      const selected = await selectedTracker(context, false, 'none');
       if (!selected.ok) return writeCommandFailure(selected.failure);
       writeLintOutcome(
         selected.value.project,
@@ -541,7 +551,10 @@ export function createProgram({
       );
     });
 
-  program.hook('postAction', () => {
+  program.hook('postAction', async (_program, actionCommand) => {
+    writeWorkspaceSyncWarning(
+      await workspaceSync.finish(syncCommitMessage(actionCommand))
+    );
     writeUpdateMessage(pendingUpdateMessage);
   });
 
@@ -572,9 +585,7 @@ export async function selectProjectForCli(
 }
 
 async function selectedTracker(
-  program: RootCommand,
-  cwd: string,
-  select: SelectProjectForCli,
+  { program, cwd, select, openWorkspace }: SelectionContext,
   validateExplicit = false,
   embeddedMetadataValidation: EmbeddedMetadataValidation = 'all'
 ): Promise<
@@ -612,7 +623,7 @@ async function selectedTracker(
     }
   }
 
-  const tracker = trackerFor(globals.workspace);
+  const tracker = createTracker(await openWorkspace(globals.workspace));
   const selected = await selectedProject(tracker, cwd, globals.project, select);
   return selected.ok ? successfulSelection(tracker, selected.value) : selected;
 }
@@ -674,19 +685,22 @@ async function loadProjectRepositories(
 }
 
 async function mutationTracker(
-  program: RootCommand,
-  cwd: string,
-  select: SelectProjectForCli,
+  context: SelectionContext,
   reference: string
 ): Promise<
   CommandOutcome<{ readonly tracker: Tracker; readonly project: string }>
 > {
-  const tracker = trackerFor(program.opts().workspace);
   const separator = reference.indexOf('/');
   if (separator !== -1) {
-    return successfulSelection(tracker, reference.slice(0, separator));
+    const workspaceRoot = await context.openWorkspace(
+      context.program.opts().workspace
+    );
+    return successfulSelection(
+      createTracker(workspaceRoot),
+      reference.slice(0, separator)
+    );
   }
-  return selectedTracker(program, cwd, select);
+  return selectedTracker(context);
 }
 
 function successfulSelection(
@@ -705,8 +719,15 @@ function validMutationReference(reference: string): boolean {
   return false;
 }
 
-function trackerFor(workspace: string | undefined): Tracker {
-  return createTracker(workspaceRootFor(workspace));
+/** Name the command and its operands, such as `tickets move 001-a done`. */
+function syncCommitMessage(command: CommandUnknownOpts): string {
+  const names: string[] = [];
+  let current = command;
+  while (current.parent !== null) {
+    names.unshift(current.name());
+    current = current.parent;
+  }
+  return ['tickets', ...names, ...command.args].join(' ').replace(/\s+/gu, ' ');
 }
 
 function workspaceRootFor(workspace: string | undefined): string {

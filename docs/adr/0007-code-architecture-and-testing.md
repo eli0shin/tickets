@@ -17,6 +17,7 @@ src/
 │   ├── index.ts              # The tracker module's sole internal interface
 │   └── internal/             # Parsing, scanning, canonical writes, references, and lint implementation
 ├── git.ts                    # Remote normalization and origin-based project discovery
+├── workspace-sync.ts         # Git-backed Workspace sync around each invocation (ADR-0009)
 ├── skill.ts                  # Bundled skill installation and overwrite confirmation
 ├── output.ts                 # All stdout/stderr, plain text, JSON, and exit-code rendering
 └── types.ts                  # Shared private domain values and structured outcomes

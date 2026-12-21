@@ -93,6 +93,38 @@ length, but they do not ignore padding: `64` does not match `064-description`.
 `tickets list` lists the selected project's default status; pass a status to list
 another lifecycle stage.
 
+## Syncing the Workspace through Git
+
+Tickets can keep the Workspace (`~/.local/state/tickets`, or the directory given
+with `--workspace`) in sync across machines through Git. You set up the
+repository and its remote; Tickets never creates or configures them.
+
+```bash
+cd ~/.local/state/tickets
+git init -b main
+git add --all
+git commit -m "Start the Tickets Workspace"
+git remote add origin git@example.com:you/tickets-workspace.git
+git push --set-upstream origin main
+```
+
+On other machines, clone the repository to `~/.local/state/tickets`.
+
+Once the Workspace's current branch has an upstream, every command that reads or
+writes the Workspace begins by committing uncommitted changes under the Workspace
+directory (hand edits included) and pulling with rebase. It finishes by committing
+the command's changes and pushing whenever the branch is ahead of its upstream.
+Only files inside the Workspace directory are committed. Git doesn't track empty
+directories, so before committing Tickets adds a hidden `.gitkeep` to each empty status
+directory. Tickets ignores these files. Commands that touch only
+an Embedded Project don't sync, and neither do `init`, `update` and `skill install`.
+
+A sync failure never fails the command. When the remote is unreachable, a push is
+rejected or a pull conflicts, Tickets aborts the rebase and keeps your local
+commits. It prints one `Warning:` line on stderr and retries on the next command.
+Resolve conflicts by hand with Git. See
+[ADR-0009](docs/adr/0009-git-backed-workspace-sync.md) for the full contract.
+
 ## Embedded Projects
 
 Run `tickets init` in a directory to create a self-contained `.tickets/` Project

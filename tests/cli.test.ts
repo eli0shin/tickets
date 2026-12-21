@@ -262,6 +262,11 @@ function processEnv(): Record<string, string> {
   );
 }
 
+/** Keep the default Workspace away from the real one, which may sync through Git. */
+function isolatedHome(): string {
+  return join(temporaryDirectory, 'isolated-home');
+}
+
 async function git(cwd: string, arguments_: string[]): Promise<void> {
   const result = await run(['git', '-C', cwd, ...arguments_]);
   if (result.exitCode !== 0) throw new Error(result.stderr);
@@ -871,7 +876,7 @@ test('lint covers every finding code and a clean JSON run through the CLI', asyn
 test('the CLI boundary renders an injected unexpected command failure', async () => {
   expect(
     await run(['bun', 'tests/fixtures/unexpected-cli.ts', 'status', 'list'], {
-      env: { TICKETS_TEST_UNEXPECTED: 'command' },
+      env: { HOME: isolatedHome(), TICKETS_TEST_UNEXPECTED: 'command' },
     })
   ).toEqual({
     stdout: '',
@@ -883,7 +888,7 @@ test('the CLI boundary renders an injected unexpected command failure', async ()
 test('an arbitrary CommanderError from a command reaches the CLI boundary', async () => {
   expect(
     await run(['bun', 'tests/fixtures/unexpected-cli.ts', 'status', 'list'], {
-      env: { TICKETS_TEST_UNEXPECTED: 'commander' },
+      env: { HOME: isolatedHome(), TICKETS_TEST_UNEXPECTED: 'commander' },
     })
   ).toEqual({
     stdout: '',
