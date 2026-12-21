@@ -15,6 +15,7 @@ import type {
   ShownTicket,
   MutationOutcome,
 } from './tracker/index.ts';
+import type { WorkspaceSyncWarning } from './workspace-sync.ts';
 
 type NamedResource = Pick<Project | Status, 'name' | 'path'>;
 type ProjectSelectionFailure = Extract<ProjectSelection, { ok: false }>;
@@ -95,6 +96,23 @@ export function writeCommandOutcome<Value>(
     return;
   }
   writeCommandFailure(outcome.failure);
+}
+
+const workspaceSyncFailures = {
+  inspect: 'Did not sync',
+  commit: 'Could not commit changes in',
+  pull: 'Could not pull',
+  push: 'Could not push',
+} satisfies Record<WorkspaceSyncWarning['step'], string>;
+
+/** Warn without changing the exit status; the next invocation retries the sync. */
+export function writeWorkspaceSyncWarning(
+  warning: WorkspaceSyncWarning | undefined
+): void {
+  if (warning === undefined) return;
+  writeDiagnostic(
+    `Warning: ${workspaceSyncFailures[warning.step]} the Workspace at ${warning.workspaceRoot}: ${warning.detail}`
+  );
 }
 
 export function writeUpdateOutcome(result: UpdateCommandOutcome): void {

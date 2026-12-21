@@ -36,9 +36,12 @@ export type SelectProjectOptions = {
 };
 
 const repositoryOverrideVariables = new Set([
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_CEILING_DIRECTORIES',
   'GIT_COMMON_DIR',
   'GIT_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
   'GIT_WORK_TREE',
 ]);
 
@@ -215,9 +218,20 @@ function normalizeHost(host: string): string {
   }
 }
 
-type GitResult = { ok: true; stdout: string } | { ok: false; stderr: string };
+export type GitResult =
+  { ok: true; stdout: string } | { ok: false; stderr: string };
 
-async function runGit(cwd: string, arguments_: string[]): Promise<GitResult> {
+export type RunGitOptions = {
+  /** Kill Git and fail when it runs longer than this. */
+  readonly timeoutMs?: number;
+};
+
+/** Run Git in `cwd`, ignoring inherited variables that redirect it to another repository. */
+export async function runGit(
+  cwd: string,
+  arguments_: string[],
+  { timeoutMs }: RunGitOptions = {}
+): Promise<GitResult> {
   return await new Promise((resolve) => {
     const environment = Object.fromEntries(
       Object.entries(process.env).filter(
@@ -226,11 +240,19 @@ async function runGit(cwd: string, arguments_: string[]): Promise<GitResult> {
     );
 
     const child = spawn('git', ['-C', cwd, ...arguments_], {
-      env: { ...environment, LC_ALL: 'C' },
+      env: { ...environment, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
+    let timeoutMessage: string | undefined;
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timeoutMessage = `git ${arguments_[0] ?? ''} timed out after ${String(timeoutMs / 1000)}s`;
+            child.kill('SIGTERM');
+          }, timeoutMs);
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
@@ -241,9 +263,15 @@ async function runGit(cwd: string, arguments_: string[]): Promise<GitResult> {
       stderr += chunk;
     });
     child.on('error', (error) => {
+      clearTimeout(timer);
       resolve({ ok: false, stderr: error.message });
     });
     child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timeoutMessage !== undefined) {
+        resolve({ ok: false, stderr: timeoutMessage });
+        return;
+      }
       resolve(
         code === 0
           ? { ok: true, stdout: stdout.replace(/\r?\n$/u, '') }
